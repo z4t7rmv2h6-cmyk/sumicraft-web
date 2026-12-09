@@ -28,23 +28,21 @@ def save():
     dest.parent.mkdir(parents=True,exist_ok=True)
     out={'updatedAt':datetime.now(timezone.utc).isoformat(),'state':state,'priority':priority,'failures':failures,'warnings':warnings,'goods':sorted(items.values(),key=lambda g:g['id'])}
     tmp=dest.with_suffix('.tmp');tmp.write_text(json.dumps(out,ensure_ascii=False,separators=(',',':')));tmp.replace(dest)
-# Prioritize the existing default featured artist once; all store categories still follow.
-if not priority.get('done'):
-    for _ in range(20):
-        try:
-            r=artist_goods({'name':'叢雲カゲツ','url':'https://shop.nijisanji.jp/1146','offset':priority.get('offset',0),'total':priority.get('total')})
-            ids='|'.join(g['id'] for g in r['goods'])
-            if ids and ids==priority.get('last'):raise ValueError('same artist page')
-            merge(r['goods']);priority={'offset':r['nextOffset'],'total':r['total'],'done':r['done'],'last':ids};save()
-            if r['done']:break
-            time.sleep(1.2)
-        except Exception as e:warnings.append('artist: '+str(e));break
-# Start a fresh public listing scan weekly, retaining older products.
+# Rebuild scan checkpoints, retain previously verified public items.
+if state.get('version')!=5:
+    state={};priority={};failures={}
 last_done=state.get('completedAt')
 if last_done and datetime.fromisoformat(last_done)<datetime.now(timezone.utc)-timedelta(days=7):
     state={}
+# Retry only blocked categories on the next run, without losing valid progress.
+for scan in state.get('scans',{}).values():
+    if scan.get('blocked'):
+        scan.pop('blocked',None);scan.pop('done',None)
+        state.pop('completedAt',None)
+deadline=time.monotonic()+690
 if not state.get('completedAt'):
-    for _ in range(100):
+    for _ in range(190):
+        if time.monotonic()>deadline:break
         try:
             r=catalog_step(state);state=r['state'];merge(r['goods'])
             if r['done']:state['completedAt']=datetime.now(timezone.utc).isoformat()
@@ -53,8 +51,9 @@ if not state.get('completedAt'):
             time.sleep(1.2)
         except Exception as e:warnings.append('listing: '+str(e));break
 # Bounded details, prioritizing records whose artist association is known.
-queue=sorted((g for g in items.values() if g.get('detailPending') and failures.get(g['id'],0)<3),key=lambda g:(not bool(g.get('people')),g['id']))[:240]
+queue=sorted((g for g in items.values() if g.get('detailPending') and failures.get(g['id'],0)<3),key=lambda g:(not bool(g.get('people')),g['id']))[:90]
 for i in range(0,len(queue),3):
+    if time.monotonic()>deadline:break
     batch=queue[i:i+3]
     try:
         r=catalog_details({'goods':batch});merge(r['goods'])
