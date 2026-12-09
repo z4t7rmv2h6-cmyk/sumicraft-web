@@ -80,7 +80,7 @@ def listing(doc):
         name=re.split(r'[¥￥]',name)[0].strip()
         name=re.sub(r'^(?:(?:NEW|再販|在庫なし|まもなく販売|まもなく終了|販売終了)\s*)+','',name)
         if not name:continue
-        out[ident]={'id':ident,'name':name,'price':p,'image':img(node) or img(a),'url':url,'source':'公式','status':status(raw),'people':[n for n in valid if n in name],'tags':[],'detailPending':True,'priceRange':bool(re.search(r'[¥￥][\d,]+\s*[〜～~]',raw))}
+        out[ident]={'id':ident,'name':name,'price':p,'image':img(node) or img(a),'url':url,'source':'公式','status':status(raw),'people':[n for n in valid if n in name],'tags':[],'detailPending':True,'isNew':bool(re.search(r'\bNEW\b',raw)),'priceRange':bool(re.search(r'[¥￥][\d,]+\s*[〜～~]',raw))}
     return list(out.values())
 def namekey(s):
     import unicodedata
@@ -339,16 +339,58 @@ def holo(path,key,params):
 def clean_name(c):
     return (c.get('name') or '').split(' / ')[0].split('【')[0].strip() or c.get('english_name','')
 def format_talent(c):return {'name':clean_name(c),'channel':c.get('id',''),'image':c.get('photo','')}
+CHANNEL_ALIASES={'アイアアマレ':'Aia Amare','アルバーン・ノックス':'Alban Knox','浮奇・ヴィオレタ':'Uki Violeta','エナー・アールウェット':'Enna Alouette','エリーラペンドラ':'Elira Pendora','ヴェザリウスバンデージ':'Vezalius Bandage','ヴェールヴァーミリオン':'Ver Vermillion','ヴォックス・アクマ':'Vox Akuma','狂蘭メロコ':'Meloco Kyoran','クララチャームウッド':'Klara Charmwood','クロードクローマーク':'Claude Clawmark','ケイリクス・デボネア':'Kaelix Debonair','サニー・ブリスコー':'Sonny Brisko','ジール・ギンジョウカ':'Zeal Ginjoka','スカーレヨナグニ':'Scarle Yonaguni','セイブル':'Seible','ドッピオドロップサイト':'Doppio Dropscythe','フィナーナ竜宮':'Finana Ryugu','フリオドール':'Freodore','ベンタクロウブリンガー':'Vantacrow Bringer','ペトラグリン':'Petra Gurin','マリアマリオネット':'Maria Marionette','ミリー・パフェ':'Millie Parfait','闇ノシュウ':'Shu Yamino','ユウQウィルソン':'Yu Q Wilson','凉舞バレンウォート':'Ryoma Barrenwort','ルカ・カネシロ':'Luca Kaneshiro','レンゾット':'Ren Zotto'}
+def canonical_channel(c,known):
+    ident=c.get('id','')
+    if ident in known:return known[ident]
+    candidates=[namekey(c.get('name')),namekey(c.get('english_name'))]
+    for n in sorted(valid,key=len,reverse=True):
+        k=namekey(n)
+        if k and any(k in v for v in candidates):return n
+    for n in valid:
+        alias=CHANNEL_ALIASES.get(namekey(n),'')
+        if alias and any(namekey(alias) in v for v in candidates):return n
+    return clean_name(c)
+def channel_profiles(arr,known):
+    out={}
+    for c in arr:
+        if not isinstance(c,dict):continue
+        n=canonical_channel(c,known)
+        if n in valid and c.get('id'):
+            out[n]={'name':n,'channel':c['id'],'ytImage':c.get('photo') or c.get('thumbnail') or ''}
+    return list(out.values())
+def station_page(body,mode):
+    key=body.get('key','') or os.getenv('HOLODEX_API_KEY','')
+    if not key:raise ValueError('設定でHolodex APIキーを入力してください')
+    known={t['channel']:t['name'] for t in body.get('channels',[]) if t.get('channel')}
+    offset=max(0,int(body.get('offset',0)))
+    if offset>20000:raise ValueError('取得範囲上限です')
+    params={'org':'Nijisanji','limit':50,'offset':offset}
+    if mode=='channel-profiles':
+        rows=holo('/channels',key,{**params,'type':'vtuber','sort':'id','order':'asc'})
+        return {'talents':channel_profiles(rows,known),'nextOffset':offset+50 if len(rows)==50 else None}
+    status=body.get('status','live')
+    if status not in ('live','upcoming','past'):raise ValueError('状態が不正です')
+    params.update({'status':status,'type':'stream','sort':'available_at','order':'asc','include':'mentions'})
+    if status=='past':
+        day=datetime.strptime(body.get('day',''),'%Y-%m-%d').replace(hour=4,tzinfo=timezone(timedelta(hours=9)))
+        params.update({'from':day.isoformat(),'to':(day+timedelta(days=1)-timedelta(milliseconds=1)).isoformat()})
+    if status=='upcoming':params['max_upcoming_hours']=24*90
+    rows=holo('/videos',key,params)
+    profiles=channel_profiles([v.get('channel') or {} for v in rows],known)
+    for c in profiles:known[c['channel']]=c['name']
+    videos=[normalize(v,known) for v in rows if v.get('id') and v.get('status')==status]
+    return {'videos':videos,'talents':profiles,'nextOffset':offset+50 if len(rows)==50 else None,'count':len(rows)}
 def normalize(v,known):
-    c=v.get('channel') or {};ch=v.get('channel_id') or c.get('id','');n=known.get(ch) or clean_name(c);t=v.get('title','');topic=(v.get('topic_id') or '').lower();ps=[]
+    c=v.get('channel') or {};ch=v.get('channel_id') or c.get('id','');n=known.get(ch) or canonical_channel(c,known);t=v.get('title','');topic=(v.get('topic_id') or '').lower();ps=[]
     for x in v.get('mentions') or []:
         if not isinstance(x,dict):continue
-        m=x.get('channel') or x;mn=known.get(m.get('id')) or clean_name(m)
+        m=x.get('channel') or x;mn=known.get(m.get('id')) or canonical_channel(m,known)
         if mn and mn!=n:ps.append(mn)
     music=topic in ['music_cover','cover'] or bool(re.search(r'歌ってみた|\bcover\b|カバー',t,re.I))
     collab=bool(ps) or bool(re.search(r'コラボ|\bcollab\b|\bduo\b|\btrio\b',t,re.I))
     kind='music' if music else ('collab' if collab else 'solo') if v.get('type')=='stream' else None
-    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at')}
+    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type')}
 def wiki_video_batch(body):
     names=[n for n in body.get('names',[]) if n in valid]
     if body.get('all'):names=[t['name'] for t in roster]
@@ -425,6 +467,7 @@ async def api(action:str,request:Request):
 def handle(action,b):
     try:
         if action=='talents':return artist_index()
+        if action in ['station','channel-profiles']:return station_page(b,action)
         if action=='catalog-step':return catalog_step(b.get('state'))
         if action=='catalog-details':return catalog_details(b)
         if action=='artist-goods':return artist_goods(b)
