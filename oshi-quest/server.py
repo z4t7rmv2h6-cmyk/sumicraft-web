@@ -42,7 +42,7 @@ def img(el):
     if not i:return ''
     for key in ['data-src','data-original','src']:
         v=i.get(key,'')
-        if v and not v.startswith('data:'):return full(v)
+        if v and not v.startswith('data:') and not re.search(r'placeholder|noimage|no-image|loading',v,re.I):return full(v)
     return ''
 def price(t):
     x=re.search(r'[¥￥]\s*([\d,]+)',t or '')
@@ -63,10 +63,12 @@ def listing(doc):
         url=full(a['href']);ident=product_id(url)
         if not official_product(url):continue
         node=a
-        for i in range(4):
+        tile=a.find_parent(class_=re.compile(r'(^|\s)(product-tile|product-grid-item|product)(\s|$)'))
+        for i in range(5):
             if price(text(node)) is not None:break
             if not node.parent:break
             node=node.parent
+        if tile and price(text(tile)) is not None and len(text(tile))<500:node=tile
         raw=text(node);p=price(raw)
         if p is None or len(raw)>500:continue
         name=text(a)
@@ -190,12 +192,17 @@ def deadline_scan(body):
         try:
             doc=soup(u);main=doc.select_one('.product-detail') or doc.select_one('main') or doc
             title=text(main.find('h1')) or text(doc.find('h1')) or text(doc.find('title'))
+            meta=doc.select_one('meta[property="og:image"]');image=(meta.get('content','') if meta else '')
+            if official_product(u):
+                product_images=[img(i) for i in main.find_all('img')]
+                image=next((i for i in product_images if 'master-catalog' in i),image)
+            if not image:image=next((img(i) for i in main.find_all('img') if img(i)), '')
             raw=text(main)
             people=[n for n in valid if n in raw]
             cat='チケット' if '/events/' in p.path else 'ボイス' if re.search(r'ボイス|voice',title,re.I) else 'グッズ'
             for d in deadlines_from_text(raw):
                 if d['date']<datetime.now(timezone(timedelta(hours=9))).date().isoformat():continue
-                result.append({**d,'id':hashlib.sha1((u+d['date']+d['label']+d['time']).encode()).hexdigest()[:20],'title':title,'url':u,'people':people,'category':'チケット' if 'シリアル' in d['label'] or '抽選' in d['label'] else cat,'source':'公式'})
+                result.append({**d,'id':hashlib.sha1((u+d['date']+d['label']+d['time']).encode()).hexdigest()[:20],'title':title,'url':u,'people':people,'category':'チケット' if 'シリアル' in d['label'] or '抽選' in d['label'] else cat,'source':'公式','image':full(image)})
         except Exception:warnings.append(u+' 取得不可')
     return {'deadlines':result,'warnings':warnings}
 def details(url,fallback=None):
@@ -297,6 +304,24 @@ def catalog_step(st):
     if not rows or (total is not None and st['offset']>=total):
         st['category']+=1;st['offset']=0;st['seen']=[]
     return {'state':st,'goods':rows,'done':False,'message':msg}
+def artist_goods(body):
+    name=body.get('name','');url=body.get('url','')
+    if name not in valid:raise ValueError('公式一覧にないライバーです')
+    if name=='叢雲カゲツ':url=STORE+'/1146'
+    p=urlparse(url)
+    if p.scheme!='https' or p.netloc!='shop.nijisanji.jp' or not re.fullmatch(r'/\d+/?',p.path):
+        rows=artist_index()['talents'];row=next((x for x in rows if namekey(x['name'])==namekey(name)),{})
+        url=row.get('url','');p=urlparse(url)
+    if p.netloc!='shop.nijisanji.jp' or not re.fullmatch(r'/\d+/?',p.path):raise ValueError('ライバー別公式商品一覧を特定できません')
+    category=p.path.strip('/');offset=int(body.get('offset',0))
+    if not 0<=offset<=10000:raise ValueError('開始位置が不正です')
+    if offset==0:doc=soup(STORE+'/'+category)
+    else:doc=soup(STORE+'/searchAjax',{'cgid':category,'start':offset,'sz':48})
+    rows=listing(doc)
+    for g in rows:g['people']=list(dict.fromkeys(g['people']+[name]))
+    match=re.search(r'全\s*([\d,]+)\s*件',text(doc));total=int(match.group(1).replace(',','')) if match else body.get('total')
+    if not rows and (total is None or offset<total):raise ValueError('ライバー別商品一覧を解析できません')
+    return {'goods':rows,'total':total,'nextOffset':offset+len(rows),'done':not rows or (total is not None and offset+len(rows)>=total)}
 def catalog_details(body):
     rows=body.get('goods',[])
     if not isinstance(rows,list) or len(rows)>3:raise ValueError('詳細は最大3件ずつ')
@@ -402,6 +427,7 @@ def handle(action,b):
         if action=='talents':return artist_index()
         if action=='catalog-step':return catalog_step(b.get('state'))
         if action=='catalog-details':return catalog_details(b)
+        if action=='artist-goods':return artist_goods(b)
         if action=='deadlines':return deadline_scan(b)
         if action=='product':return {'goods':details(b.get('url',''))}
         if action in ['videos','live','calendar']:return video_batch(b,action)
