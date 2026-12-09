@@ -366,6 +366,18 @@ def station_page(body,mode):
     offset=max(0,int(body.get('offset',0)))
     if offset>20000:raise ValueError('取得範囲上限です')
     params={'org':'Nijisanji','limit':50,'offset':offset}
+    if mode=='station-check':
+        ids=body.get('ids',[])
+        if not isinstance(ids,list) or len(ids)>5 or any(not re.fullmatch(r'[A-Za-z0-9_-]{11}',str(i)) for i in ids):raise ValueError('確認対象が不正です')
+        out=[];profiles=[]
+        for vid in ids:
+            try:
+                data=req(API+'/videos/'+vid,None,{'X-APIKEY':key,'User-Agent':HEAD['User-Agent']}).json()
+                if not isinstance(data,dict) or not data.get('id'):continue
+                profiles.extend(channel_profiles([data.get('channel') or {}],known))
+                out.append(normalize(data,known))
+            except requests.RequestException:continue
+        return {'videos':out,'talents':profiles}
     if mode=='channel-profiles':
         rows=holo('/channels',key,{**params,'type':'vtuber','sort':'id','order':'asc'})
         return {'talents':channel_profiles(rows,known),'nextOffset':offset+50 if len(rows)==50 else None}
@@ -467,7 +479,7 @@ async def api(action:str,request:Request):
 def handle(action,b):
     try:
         if action=='talents':return artist_index()
-        if action in ['station','channel-profiles']:return station_page(b,action)
+        if action in ['station','station-check','channel-profiles']:return station_page(b,action)
         if action=='catalog-step':return catalog_step(b.get('state'))
         if action=='catalog-details':return catalog_details(b)
         if action=='artist-goods':return artist_goods(b)
