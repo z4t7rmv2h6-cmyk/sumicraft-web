@@ -488,6 +488,35 @@ def video_batch(body,mode):
             q.pop('channel_id',None);q['mentioned_channel_id']=ch;other=holo('/videos',key,q);out.extend(normalize(v,known) for v in other if v.get('id'));batches.append(len(other))
     result={v['id']:v for v in out}
     return {'videos':list(result.values()),'talents':channel_profiles(cs,known),'nextOffset':offset+50 if any(n==50 for n in batches) else 0,'rawCount':sum(batches)}
+# Shared, read-only public metadata. Private ownership/audio never leaves the browser.
+PUBLIC_CATALOG_URL='https://raw.githubusercontent.com/z4t7rmv2h6-cmyk/sumicraft-web/oshi-quest-catalog/oshi-quest/public_catalog.json'
+catalog_cache={}
+catalog_lock=threading.Lock()
+def shared_catalog(b):
+    with catalog_lock:
+        now=time.monotonic()
+        if not catalog_cache or now-catalog_cache.get('fetched',0)>300:
+            try:
+                r=requests.get(PUBLIC_CATALOG_URL,headers={'User-Agent':HEAD['User-Agent'],'If-None-Match':catalog_cache.get('etag','')},timeout=(5,20),allow_redirects=False)
+                if r.status_code==404 and not catalog_cache:return {'goods':[],'total':0,'pending':0,'next':0,'updatedAt':None,'message':'共通カタログ初回作成未完了'}
+                if r.status_code==304:catalog_cache['fetched']=now
+                else:
+                    r.raise_for_status()
+                    if len(r.content)>35_000_000:raise ValueError('共通カタログのサイズ上限')
+                    data=r.json()
+                    if not isinstance(data.get('goods'),list):raise ValueError('共通カタログ形式不正')
+                    catalog_cache.update(data=data,etag=r.headers.get('ETag',''),fetched=now)
+            except (requests.RequestException,ValueError):
+                if not catalog_cache:raise
+                catalog_cache['fetched']=now-240
+        data=catalog_cache['data']
+        rows=data['goods'];offset=max(0,int(b.get('offset',0)));size=500
+        revision=data.get('updatedAt')
+        if offset and b.get('revision')!=revision:return {'restart':True,'goods':[],'total':len(rows),'next':0,'updatedAt':revision}
+        if not offset and b.get('revision')==revision and not b.get('force'):return {'unchanged':True,'goods':[],'total':len(rows),'next':0,'updatedAt':revision}
+        state=data.get('state',{})
+        return {'goods':rows[offset:offset+size],'total':len(rows),'pending':sum(bool(g.get('detailPending')) for g in rows),'next':offset+size if offset+size<len(rows) else 0,'updatedAt':revision,'message':'公式公開一覧 '+('巡回済み' if state.get('completedAt') else '巡回中')+' / 要確認 '+str(len(state.get('issues',[]))+len(data.get('warnings',[])))+'件'}
+
 @app.get('/')
 def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-cache'})
 @app.get('/health')
@@ -505,6 +534,7 @@ async def api(action:str,request:Request):
     finally:slots.release()
 def handle(action,b):
     try:
+        if action=='shared-catalog':return shared_catalog(b)
         if action=='talents':return artist_index()
         if action in ['station','station-check','channel-profiles']:return station_page(b,action)
         if action=='catalog-step':return catalog_step(b.get('state'))
