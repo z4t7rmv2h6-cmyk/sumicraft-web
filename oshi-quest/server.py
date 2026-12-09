@@ -13,7 +13,7 @@ STORE='https://shop.nijisanji.jp'
 API='https://holodex.net/api/v2'
 HEAD={'User-Agent':'OshiQuestPersonalCatalog/1.0 (personal collection; low-frequency public pages)'}
 CAT=[('M01',None),('M02',None),('M01','販売終了'),('M02','販売終了')]
-HOSTS={'shop.nijisanji.jp','holodex.net','wikiwiki.jp','www.youtube.com'}
+HOSTS={'shop.nijisanji.jp','holodex.net','wikiwiki.jp','www.youtube.com','www.nijisanji.jp','nijisanji.jp'}
 roster=json.loads((ROOT/'verified_data.json').read_text())['talents']
 valid={t['name'] for t in roster}
 lock=threading.Lock()
@@ -132,6 +132,72 @@ def artist_index():
     except Exception:errors.append('Wikiカラー一覧接続失敗')
     rows=list(result.values())
     return {'talents':rows,'images':sum(bool(x.get('image')) for x in rows),'colors':sum(bool(x.get('color')) for x in rows),'warnings':errors}
+DATE_END=re.compile(r'(?:(\d{4})\s*[年/.-]\s*)?(\d{1,2})\s*[月/.-]\s*(\d{1,2})\s*日?(?:\s*[\(（][^）)]{1,10}[）)])?\s*(?:(\d{1,2}):(\d{2}))?')
+def deadlines_from_text(raw):
+    result=[]
+    for m in re.finditer(r'(受注期間|販売期間|受付期間|申込期間|応募期間|予約期間|抽選期間|先行抽選|シリアル受付期間|販売締切|申込締切|受付締切)',raw):
+        section=raw[m.end():m.end()+170]
+        dates=list(DATE_END.finditer(section))
+        if not dates:continue
+        # Require a range or an explicit end marker; do not infer a deadline from a start alone.
+        d=dates[1] if len(dates)>=2 and re.search(r'[〜～~]|から',section[dates[0].end():dates[1].start()]) else dates[0] if re.search(r'まで|締切|終了',section[dates[0].end():dates[0].end()+15]) else None
+        if not d:continue
+        year=d[1] or dates[0][1]
+        if not year:continue
+        if d is not dates[0] and not d[1] and int(d[2])<int(dates[0][2]):year=str(int(year)+1)
+        try:
+            day=datetime(int(year),int(d[2]),int(d[3])).date().isoformat()
+            hour=f'{int(d[4]):02d}:{d[5]}' if d[4] is not None else ''
+            if hour and (int(d[4])>23 or int(d[5])>59):continue
+        except ValueError:continue
+        row={'date':day,'time':hour,'label':m[1]}
+        if row not in result:result.append(row)
+    # Products often put the range before the phrase 'までの期間販売'.
+    for m in re.finditer(r'(?:までの期間販売|まで販売)',raw):
+        segment=raw[max(0,m.start()-110):m.start()]
+        ds=list(DATE_END.finditer(segment))
+        if not ds:continue
+        d=ds[-1];year=d[1] or next((x[1] for x in reversed(ds) if x[1]),None)
+        if not year:continue
+        try:
+            day=datetime(int(year),int(d[2]),int(d[3])).date().isoformat()
+            hour=f'{int(d[4]):02d}:{d[5]}' if d[4] is not None else ''
+        except ValueError:continue
+        if not any(x['date']==day and x['time']==hour for x in result):result.append({'date':day,'time':hour,'label':'販売期限'})
+    return result
+def deadline_scan(body):
+    # Bounded page scan; preserve source link and separate incomplete coverage.
+    mode=body.get('mode','index')
+    if mode=='index':
+        urls=[];warnings=[]
+        for u in [STORE+'/',STORE+'/M02-01','https://www.nijisanji.jp/events']:
+            try:
+                d=soup(u)
+                for a in d.find_all('a',href=True):
+                    x=urljoin(u,a['href']);p=urlparse(x)
+                    if official_product(x):x=x.split('?')[0]
+                    elif p.netloc in ('www.nijisanji.jp','nijisanji.jp') and re.fullmatch(r'/events/[^/]+/?',p.path):x=p.scheme+'://'+p.netloc+p.path
+                    else:continue
+                    if x not in urls:urls.append(x)
+            except Exception:warnings.append(u+' 取得不可')
+        return {'urls':urls[:100],'warnings':warnings,'limited':len(urls)>100}
+    urls=body.get('urls',[])
+    if not isinstance(urls,list) or len(urls)>3:raise ValueError('締切取得は3ページずつ')
+    result=[];warnings=[]
+    for u in urls:
+        p=urlparse(u)
+        if not (official_product(u) or (p.scheme=='https' and p.netloc in ('www.nijisanji.jp','nijisanji.jp') and re.fullmatch(r'/events/[^/]+/?',p.path))):continue
+        try:
+            doc=soup(u);main=doc.select_one('.product-detail') or doc.select_one('main') or doc
+            title=text(main.find('h1')) or text(doc.find('h1')) or text(doc.find('title'))
+            raw=text(main)
+            people=[n for n in valid if n in raw]
+            cat='チケット' if '/events/' in p.path else 'ボイス' if re.search(r'ボイス|voice',title,re.I) else 'グッズ'
+            for d in deadlines_from_text(raw):
+                if d['date']<datetime.now(timezone(timedelta(hours=9))).date().isoformat():continue
+                result.append({**d,'id':hashlib.sha1((u+d['date']+d['label']+d['time']).encode()).hexdigest()[:20],'title':title,'url':u,'people':people,'category':cat,'source':'公式'})
+        except Exception:warnings.append(u+' 取得不可')
+    return {'deadlines':result,'warnings':warnings}
 def details(url,fallback=None):
     if not official_product(url):raise ValueError('にじストアの公式商品URLのみ使用できます')
     doc=soup(url);h=doc.select_one('h1.product-name,h1[itemprop=name]') or next((h for h in doc.find_all('h1') if text(h)),None)
@@ -165,7 +231,7 @@ def details(url,fallback=None):
             if 'master-catalog' in a:image=a;break
     st=status(text(root)[:8000]);st=st if st!='未確認' else (fallback or {}).get('status','未確認')
     if st=='未確認' and root.select_one('button.add-to-cart:not([disabled])'):st='販売中'
-    base={'id':product_id(url),'name':title,'price':p,'image':full(image),'url':url,'source':'公式','status':st,'people':people,'tags':tags,'detailPending':False}
+    base={'id':product_id(url),'name':title,'price':p,'image':full(image),'url':url,'source':'公式','status':st,'people':people,'tags':tags,'detailPending':False,'deadlines':deadlines_from_text(text(root))}
     variants=[];seen=set()
     for el in root.select('input[type=radio],input[type=checkbox],option'):
         ident=el.get('id','');val=el.get('data-pid') or el.get('value','')
@@ -336,6 +402,7 @@ def handle(action,b):
         if action=='talents':return artist_index()
         if action=='catalog-step':return catalog_step(b.get('state'))
         if action=='catalog-details':return catalog_details(b)
+        if action=='deadlines':return deadline_scan(b)
         if action=='product':return {'goods':details(b.get('url',''))}
         if action in ['videos','live','calendar']:return video_batch(b,action)
         return JSONResponse({'error':'不明な操作'},status_code=404)
