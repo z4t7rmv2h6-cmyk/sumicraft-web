@@ -1,4 +1,4 @@
-name: OSHI QUEST public catalog
+name: OSHI QUEST public catalog v12
 on:
   schedule:
     - cron: '23 1,7,13,19 * * *'
@@ -30,6 +30,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r app/oshi-quest/requirements.txt
+      - run: python -m py_compile app/oshi-quest/server.py app/oshi-quest/collect_catalog.py
       - run: python app/oshi-quest/collect_catalog.py catalog/oshi-quest/public_catalog.json
       - working-directory: catalog
         run: |
