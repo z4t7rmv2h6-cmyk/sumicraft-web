@@ -80,18 +80,58 @@ def listing(doc):
         if not name:continue
         out[ident]={'id':ident,'name':name,'price':p,'image':img(node),'url':url,'source':'公式','status':status(raw),'people':[],'tags':[]}
     return list(out.values())
+def namekey(s):
+    import unicodedata
+    return re.sub(r'\s+','',unicodedata.normalize('NFKC',s or '')).casefold()
+def wiki_colors():
+    url='https://wikiwiki.jp/nijisanji/'+quote('カラーコードまとめ',safe='')
+    doc=soup(url);result={}
+    for tr in doc.find_all('tr'):
+        cells=tr.find_all(['td','th'],recursive=False)
+        if len(cells)<5:continue
+        nm=text(cells[0]);col=text(cells[1])
+        if not re.fullmatch(r'#[0-9a-fA-F]{6}',col):continue
+        if not all(re.fullmatch(r'\d{1,3}',text(c)) for c in cells[2:5]):continue
+        result.setdefault(namekey(nm),col.upper())
+    # Some public wiki responses expose wiki markup instead of a rendered table.
+    for m in re.finditer(r'\|\~\[\[([^|\]\n]+)\]\]\|BGCOLOR\((#[0-9A-Fa-f]{6})\):[^|\n]+\|\d{1,3}\|\d{1,3}\|\d{1,3}\|',doc.get_text()):
+        result.setdefault(namekey(m[1].split('>')[0]),m[2].upper())
+    return result
 def artist_index():
-    result={}
+    result={namekey(t['name']):{'name':t['name'],'group':t.get('group','nijisanji')} for t in roster}
+    errors=[]
     for group in ['nijisanji','nijisanji_en']:
-        doc=soup(STORE+'/search/artist',{'cgid':group})
-        for a in doc.find_all('a',href=True):
-            url=full(a['href']);path=urlparse(url).path
-            if not re.fullmatch(r'/\d+/?',path):continue
-            name=text(a) or (a.find('img') or {}).get('alt','')
-            if not name or len(name)>55:continue
-            result[name]={'name':name,'image':img(a),'url':url,'group':group}
-    if not result:raise ValueError('公式ライバー一覧の解析に失敗しました。初期データは保持されています')
-    return list(result.values())
+        try:
+            doc=soup(STORE+'/search/artist',{'cgid':group})
+            found=0
+            for a in doc.find_all('a',href=True):
+                url=full(a['href']);path=urlparse(url).path
+                if not re.fullmatch(r'/\d+/?',path):continue
+                im=a.find('img')
+                candidates=[text(a),im.get('alt','') if im else '',a.get('title','')]
+                name=next((n for n in candidates if namekey(n) in result), '')
+                if not name:
+                    name=next((n for n in candidates if n and len(n)<45 and not re.search(r'商品|詳しく|一覧|公式',n)), '')
+                if not name:continue
+                k=namekey(name);row=result.setdefault(k,{'name':name,'group':group})
+                image=img(a)
+                if not image and im:
+                    ss=im.get('data-srcset') or im.get('srcset','')
+                    if ss:image=full(ss.split(',')[0].strip().split(' ')[0])
+                if image and 'placeholder' not in image.lower():row['image']=image
+                row['url']=url;found+=1
+            if not found:errors.append(group+' 公式一覧解析不可')
+        except Exception:errors.append(group+' 公式一覧接続失敗')
+    try:
+        colors=wiki_colors()
+        aliases={'アイアアマレ':'Aia Amare','アルバーン・ノックス':'Alban Knox','浮奇・ヴィオレタ':'Uki Violeta','エナー・アールウェット':'Enna Alouette','エリーラペンドラ':'Elira Pendora','ヴェザリウスバンデージ':'Vezalius Bandage','ヴェールヴァーミリオン':'Ver Vermillion','ヴォックス・アクマ':'Vox Akuma','狂蘭メロコ':'Meloco Kyoran','クララチャームウッド':'Klara Charmwood','クロードクローマーク':'Claude Clawmark','ケイリクス・デボネア':'Kaelix Debonair','サニー・ブリスコー':'Sonny Brisko','ジール・ギンジョウカ':'Zeal Ginjoka','スカーレヨナグニ':'Scarle Yonaguni','セイブル':'Seible','ドッピオドロップサイト':'Doppio Dropscythe','フィナーナ竜宮':'Finana Ryugu','フリオドール':'Freodore','ベンタクロウブリンガー':'Vantacrow Bringer','ペトラグリン':'Petra Gurin','マリアマリオネット':'Maria Marionette','ミリー・パフェ':'Millie Parfait','闇ノシュウ':'Shu Yamino','ユウQウィルソン':'Yu Q Wilson','凉舞バレンウォート':'Ryoma Barrenwort','ルカ・カネシロ':'Luca Kaneshiro','レンゾット':'Ren Zotto'}
+        for k,row in result.items():
+            c=colors.get(k) or colors.get(namekey(aliases.get(k,'')))
+            if c:row['color']=c;row['colorSource']='にじさんじ非公式Wiki カラーコードまとめ'
+        if not colors:errors.append('Wikiカラー一覧解析不可')
+    except Exception:errors.append('Wikiカラー一覧接続失敗')
+    rows=list(result.values())
+    return {'talents':rows,'images':sum(bool(x.get('image')) for x in rows),'colors':sum(bool(x.get('color')) for x in rows),'warnings':errors}
 def details(url,fallback=None):
     if not official_product(url):raise ValueError('にじストアの公式商品URLのみ使用できます')
     doc=soup(url);h=doc.select_one('h1.product-name,h1[itemprop=name]') or next((h for h in doc.find_all('h1') if text(h)),None)
@@ -262,7 +302,7 @@ async def api(action:str,request:Request):
     finally:slots.release()
 def handle(action,b):
     try:
-        if action=='talents':return {'talents':artist_index()}
+        if action=='talents':return artist_index()
         if action=='catalog-step':return catalog_step(b.get('state'))
         if action=='product':return {'goods':details(b.get('url',''))}
         if action in ['videos','live','calendar']:return video_batch(b,action)
