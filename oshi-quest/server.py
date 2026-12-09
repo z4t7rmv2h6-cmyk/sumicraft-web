@@ -518,9 +518,9 @@ def shared_catalog(b):
         return {'goods':rows[offset:offset+size],'total':len(rows),'pending':sum(bool(g.get('detailPending')) for g in rows),'next':offset+size if offset+size<len(rows) else 0,'updatedAt':revision,'message':'公式公開一覧 '+('巡回済み' if state.get('completedAt') else '巡回中')+' / 要確認 '+str(len(state.get('issues',[]))+len(data.get('warnings',[])))+'件'}
 
 @app.get('/')
-def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-cache'})
+def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'11.1'})
 @app.get('/health')
-def health():return {'status':'ok','initial_roster':len(roster)}
+def health():return {'status':'ok','version':'11.1','initial_roster':len(roster)}
 @app.post('/api/{action}')
 async def api(action:str,request:Request):
     if not slots.acquire(blocking=False):return JSONResponse({'error':'サーバー混雑中。少し間を空けて再試行してください'},status_code=429)
