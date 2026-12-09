@@ -393,11 +393,25 @@ def station_page(body,mode):
     for c in profiles:known[c['channel']]=c['name']
     videos=[normalize(v,known) for v in rows if v.get('id') and v.get('status')==status]
     return {'videos':videos,'talents':profiles,'nextOffset':offset+50 if len(rows)==50 else None,'count':len(rows)}
+def video_duration(v):
+    try:
+        n=float(v.get('duration') or 0)
+        if n>0:return n
+        start=v.get('start_actual') or v.get('start_scheduled')
+        end=v.get('end_actual')
+        if start and end:return max(0,(datetime.fromisoformat(end.replace('Z','+00:00'))-datetime.fromisoformat(start.replace('Z','+00:00'))).total_seconds())
+    except (TypeError,ValueError):pass
+    return 0
+def short_video(v):
+    t=v.get('title','') or ''
+    topic=str(v.get('topic_id') or '').lower()
+    duration=video_duration(v)
+    return bool(v.get('is_short') or v.get('isShort') or str(v.get('type','')).lower() in ('short','shorts') or topic in ('short','shorts','youtube_shorts') or re.search(r'#\s*shorts?\b|\bshorts\b|ショート動画|ショート版|切り抜き',t,re.I) or (0<duration<=180))
 def confirmed_archive(v):
     # Holodex's stream type also covers regular uploads: require actual live timing.
     t=v.get('title','') or ''
     if v.get('type')!='stream' or v.get('status')!='past' or not (v.get('start_actual') or v.get('start_scheduled') or v.get('end_actual')):return False
-    if re.search(r'#shorts\b|#short\b|ショート動画|切り抜き|プレミア公開',t,re.I):return False
+    if short_video(v) or re.search(r'プレミア公開',t,re.I):return False
     try:
         duration=float(v.get('duration') or 0)
         if duration<=180 and v.get('end_actual') and (v.get('start_actual') or v.get('start_scheduled')):
@@ -410,10 +424,10 @@ def normalize(v,known):
         if not isinstance(x,dict):continue
         m=x.get('channel') or x;mn=known.get(m.get('id')) or canonical_channel(m,known)
         if mn and mn!=n:ps.append(mn)
-    music=topic in ['music_cover','cover'] or bool(re.search(r'歌ってみた|\bcover\b|カバー',t,re.I))
+    music=not short_video(v) and (topic in ['music_cover','cover'] or bool(re.search(r'歌ってみた|\bcover\b|カバー',t,re.I)))
     collab=bool(ps) or bool(re.search(r'コラボ|\bcollab\b|\bduo\b|\btrio\b',t,re.I))
     kind='music' if music else ('collab' if collab else 'solo') if confirmed_archive(v) else None
-    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'startScheduled':v.get('start_scheduled'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type'),'duration':v.get('duration'),'confirmedArchive':confirmed_archive(v)}
+    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'startScheduled':v.get('start_scheduled'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type'),'duration':video_duration(v),'isShort':short_video(v),'topic':v.get('topic_id'),'confirmedArchive':confirmed_archive(v)}
 def wiki_video_batch(body):
     names=[n for n in body.get('names',[]) if n in valid]
     if body.get('all'):names=[t['name'] for t in roster]
@@ -429,6 +443,7 @@ def wiki_video_batch(body):
             if u.netloc in ('www.youtube.com','youtube.com','m.youtube.com') and u.path=='/watch':vid=parse_qs(u.query).get('v',[''])[0]
             elif u.netloc=='youtu.be':vid=u.path.strip('/')
             if not re.fullmatch(r'[A-Za-z0-9_-]{11}',vid) or len(title)<6 or title.startswith(('http','YouTube')):continue
+            if short_video({'title':title}):continue
             if re.search(r'歌ってみた|\bcover\b|カバー',title,re.I):kind='music'
             elif re.search(r'コラボ|\bw/|\bduo\b|\bcollab\b',title,re.I):kind='collab'
             else:continue
