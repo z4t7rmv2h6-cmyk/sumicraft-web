@@ -387,12 +387,23 @@ def station_page(body,mode):
     if status=='past':
         day=datetime.strptime(body.get('day',''),'%Y-%m-%d').replace(hour=4,tzinfo=timezone(timedelta(hours=9)))
         params.update({'from':day.isoformat(),'to':(day+timedelta(days=1)-timedelta(milliseconds=1)).isoformat()})
-    if status=='upcoming':params['max_upcoming_hours']=24*90
+    if status=='upcoming':params['to']=(datetime.now(timezone.utc)+timedelta(days=90)).isoformat()
     rows=holo('/videos',key,params)
     profiles=channel_profiles([v.get('channel') or {} for v in rows],known)
     for c in profiles:known[c['channel']]=c['name']
     videos=[normalize(v,known) for v in rows if v.get('id') and v.get('status')==status]
     return {'videos':videos,'talents':profiles,'nextOffset':offset+50 if len(rows)==50 else None,'count':len(rows)}
+def confirmed_archive(v):
+    # Holodex's stream type also covers regular uploads: require actual live timing.
+    t=v.get('title','') or ''
+    if v.get('type')!='stream' or v.get('status')!='past' or not v.get('start_actual'):return False
+    if re.search(r'#shorts\b|#short\b|ショート動画|切り抜き|プレミア公開',t,re.I):return False
+    try:
+        duration=float(v.get('duration') or 0)
+        if duration<=180 and v.get('end_actual'):
+            duration=(datetime.fromisoformat(v['end_actual'].replace('Z','+00:00'))-datetime.fromisoformat(v['start_actual'].replace('Z','+00:00'))).total_seconds()
+        return duration>180
+    except (TypeError,ValueError):return False
 def normalize(v,known):
     c=v.get('channel') or {};ch=v.get('channel_id') or c.get('id','');n=known.get(ch) or canonical_channel(c,known);t=v.get('title','');topic=(v.get('topic_id') or '').lower();ps=[]
     for x in v.get('mentions') or []:
@@ -401,8 +412,8 @@ def normalize(v,known):
         if mn and mn!=n:ps.append(mn)
     music=topic in ['music_cover','cover'] or bool(re.search(r'歌ってみた|\bcover\b|カバー',t,re.I))
     collab=bool(ps) or bool(re.search(r'コラボ|\bcollab\b|\bduo\b|\btrio\b',t,re.I))
-    kind='music' if music else ('collab' if collab else 'solo') if v.get('type')=='stream' else None
-    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type')}
+    kind='music' if music else ('collab' if collab else 'solo') if confirmed_archive(v) else None
+    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type'),'duration':v.get('duration'),'confirmedArchive':confirmed_archive(v)}
 def wiki_video_batch(body):
     names=[n for n in body.get('names',[]) if n in valid]
     if body.get('all'):names=[t['name'] for t in roster]
