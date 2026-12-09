@@ -521,11 +521,48 @@ def voice_art_key(s):
     import unicodedata
     s=unicodedata.normalize('NFKC',str(s or '')).casefold()
     if re.search(r'welcome[\s_-]*voice|ウェルカム[\s_-]*ボイス',s):return 'welcomevoice'
-    s=re.sub(r'^(?:[【〖\[]?(?:常設|再販)[】〗\]]?\s*)+','',s)
-    s=re.sub(r'\s*[-–—]\s*[a-z]\s*グループ.*
-def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'11.4'})
+    s=re.sub(r'(?:常設|再販|ルート選択ボイス|にじさんじ)','',s)
+    s=re.sub(r'\s*[-–—]\s*[a-z]\s*グループ.*$','',s)
+    s=re.sub(r'(?:ex|another|アナザー)(?=ボイス|voice)|(?:\b(?:ex|another)\b)|本編|通常版|特典','',s)
+    return ''.join(c for c in s if c.isalnum())
+def voice_art(b):
+    person=str(b.get('person','')).strip();series=str(b.get('series','')).strip()
+    if person not in valid and person!='Ike Eveland':raise ValueError('ライバー名を確認してください')
+    if not 1<=len(series)<=100 or not re.search(r'ボイス|voice|asmr',series,re.I):return {'image':''}
+    target=voice_art_key(series)
+    if target=='ささやき寝かしつけボイス':
+        return {'image':'https://images.microcms-assets.io/assets/5694fd90407444338a64d654e407cc0e/dd8b24bac2d9464fa6ba272720ca5fd1/%E3%81%AB%E3%81%98%E3%81%95%E3%82%93%E3%81%98%20%E3%81%95%E3%81%95%E3%82%84%E3%81%8D%E5%AF%9D%E3%81%8B%E3%81%97%E3%81%A4%E3%81%91%E3%83%9C%E3%82%A4%E3%82%B9_%E6%AD%A3%E6%96%B9%E5%BD%A2.png?h=400&w=400','url':'https://www.anycolor.co.jp/news/8fcj3qwok'}
+    known={('叢雲カゲツ','welcomevoice'):'dig-01262',('叶','welcomevoice'):'dig-00852'}
+    def match(g):
+        name=g.get('name','')
+        if re.search(r'コンプリートセット|キービジュアルセット|ビジュアルカード|ランダム|アクリル',name):return False
+        return voice_art_key(name.replace(person,''))==target
+    def cover(g):
+        image=g.get('image','');u=urlparse(image)
+        if u.scheme=='https' and u.netloc=='shop.nijisanji.jp' and 'master-catalog' in u.path:return {'image':image,'url':g['url']}
+        return None
+    pid=known.get((person,target))
+    if pid:
+        try:
+            for g in details(STORE+'/'+pid+'.html'):
+                if match(g) and person in g.get('people',[]):
+                    result=cover(g)
+                    if result:return result
+        except Exception:pass
+    rows=listing(soup(STORE+'/search',{'q':series,'cgid':'M02'}))
+    for row in [g for g in rows if match(g) and g['id'].lower().startswith('dig-')][:6]:
+        try:
+            for g in details(row['url'],row):
+                if match(g) and person in g.get('people',[]):
+                    result=cover(g)
+                    if result:return result
+        except Exception:continue
+    return {'image':''}
+
+@app.get('/')
+def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'11.5'})
 @app.get('/health')
-def health():return {'status':'ok','version':'11.4','initial_roster':len(roster)}
+def health():return {'status':'ok','version':'11.5','initial_roster':len(roster)}
 @app.post('/api/{action}')
 async def api(action:str,request:Request):
     if not slots.acquire(blocking=False):return JSONResponse({'error':'サーバー混雑中。少し間を空けて再試行してください'},status_code=429)
@@ -540,73 +577,6 @@ async def api(action:str,request:Request):
 def handle(action,b):
     try:
         if action=='voice-art':return voice_art(b)
-        if action=='shared-catalog':return shared_catalog(b)
-        if action=='talents':return artist_index()
-        if action in ['station','station-check','channel-profiles']:return station_page(b,action)
-        if action=='catalog-step':return catalog_step(b.get('state'))
-        if action=='catalog-details':return catalog_details(b)
-        if action=='artist-goods':return artist_goods(b)
-        if action=='deadlines':return deadline_scan(b)
-        if action=='product':return {'goods':details(b.get('url',''))}
-        if action in ['videos','live','calendar','dex-calendar']:return video_batch(b,action)
-        return JSONResponse({'error':'不明な操作'},status_code=404)
-    except requests.HTTPError as ex:return JSONResponse({'error':f'外部サービス HTTP {ex.response.status_code}：APIキー・公開範囲・アクセス制限を確認'},status_code=502)
-    except requests.RequestException:return JSONResponse({'error':'外部サービスへ接続できませんでした'},status_code=502)
-    except (ValueError,KeyError,TypeError) as ex:return JSONResponse({'error':str(ex)},status_code=400)
-    except Exception:return JSONResponse({'error':'取得処理エラー。外部サイトの構造を確認してください'},status_code=502)
-,'',s)
-    s=re.sub(r'(?:ex|another|アナザー)(?=ボイス|voice)|(?:\b(?:ex|another)\b)|本編|通常版|特典','',s)
-    return ''.join(c for c in s if c.isalnum())
-def voice_art(b):
-    person=str(b.get('person','')).strip();series=str(b.get('series','')).strip()
-    if person not in valid and person!='Ike Eveland':raise ValueError('ライバー名を確認してください')
-    if not 1<=len(series)<=100 or not re.search(r'ボイス|voice|asmr',series,re.I):return {'image':''}
-    target=voice_art_key(series)
-    known={('叢雲カゲツ','welcomevoice'):'dig-01262',('叶','welcomevoice'):'dig-00852'}
-    def match(g):
-        name=g.get('name','')
-        if re.search(r'コンプリートセット|キービジュアルセット|ビジュアルカード|ランダム|アクリル',name):return False
-        plain=name.replace(person,'').strip()
-        return voice_art_key(plain)==target
-    def cover(g):
-        image=g.get('image','');u=urlparse(image)
-        if u.scheme=='https' and u.netloc=='shop.nijisanji.jp' and 'master-catalog' in u.path:return {'image':image,'url':g['url']}
-        return None
-    pid=known.get((person,target))
-    if pid:
-        try:
-            for g in details(STORE+'/'+pid+'.html'):
-                if match(g) and person in g.get('people',[]):
-                    result=cover(g)
-                    if result:return result
-        except Exception:pass
-    rows=listing(soup(STORE+'/search',{'q':series+' '+person,'cgid':'M02'}))
-    for row in [g for g in rows if match(g) and g['id'].lower().startswith('dig-')][:6]:
-        try:
-            for g in details(row['url'],row):
-                if match(g) and person in g.get('people',[]):
-                    result=cover(g)
-                    if result:return result
-        except Exception:continue
-    return {'image':''}
-
-@app.get('/')
-def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'11.3'})
-@app.get('/health')
-def health():return {'status':'ok','version':'11.3','initial_roster':len(roster)}
-@app.post('/api/{action}')
-async def api(action:str,request:Request):
-    if not slots.acquire(blocking=False):return JSONResponse({'error':'サーバー混雑中。少し間を空けて再試行してください'},status_code=429)
-    try:
-        raw=await request.body()
-        if len(raw)>600000:return JSONResponse({'error':'リクエストが大きすぎます'},status_code=413)
-        try:b=json.loads(raw)
-        except Exception:b={}
-        if not isinstance(b,dict):raise ValueError('リクエスト形式が不正です')
-        return await run_in_threadpool(handle,action,b)
-    finally:slots.release()
-def handle(action,b):
-    try:
         if action=='shared-catalog':return shared_catalog(b)
         if action=='talents':return artist_index()
         if action in ['station','station-check','channel-profiles']:return station_page(b,action)
