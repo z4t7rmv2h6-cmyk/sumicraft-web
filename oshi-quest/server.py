@@ -383,7 +383,7 @@ def station_page(body,mode):
         return {'talents':channel_profiles(rows,known),'nextOffset':offset+50 if len(rows)==50 else None}
     status=body.get('status','live')
     if status not in ('live','upcoming','past'):raise ValueError('状態が不正です')
-    params.update({'status':status,'type':'stream','sort':'available_at','order':'asc','include':'mentions'})
+    params.update({'status':status,'type':'stream','sort':'available_at','order':'asc','include':'mentions,live_info'})
     if status=='past':
         day=datetime.strptime(body.get('day',''),'%Y-%m-%d').replace(hour=4,tzinfo=timezone(timedelta(hours=9)))
         params.update({'from':day.isoformat(),'to':(day+timedelta(days=1)-timedelta(milliseconds=1)).isoformat()})
@@ -396,12 +396,12 @@ def station_page(body,mode):
 def confirmed_archive(v):
     # Holodex's stream type also covers regular uploads: require actual live timing.
     t=v.get('title','') or ''
-    if v.get('type')!='stream' or v.get('status')!='past' or not v.get('start_actual'):return False
+    if v.get('type')!='stream' or v.get('status')!='past' or not (v.get('start_actual') or v.get('start_scheduled') or v.get('end_actual')):return False
     if re.search(r'#shorts\b|#short\b|ショート動画|切り抜き|プレミア公開',t,re.I):return False
     try:
         duration=float(v.get('duration') or 0)
-        if duration<=180 and v.get('end_actual'):
-            duration=(datetime.fromisoformat(v['end_actual'].replace('Z','+00:00'))-datetime.fromisoformat(v['start_actual'].replace('Z','+00:00'))).total_seconds()
+        if duration<=180 and v.get('end_actual') and (v.get('start_actual') or v.get('start_scheduled')):
+            duration=(datetime.fromisoformat(v['end_actual'].replace('Z','+00:00'))-datetime.fromisoformat((v.get('start_actual') or v.get('start_scheduled')).replace('Z','+00:00'))).total_seconds()
         return duration>180
     except (TypeError,ValueError):return False
 def normalize(v,known):
@@ -413,7 +413,7 @@ def normalize(v,known):
     music=topic in ['music_cover','cover'] or bool(re.search(r'歌ってみた|\bcover\b|カバー',t,re.I))
     collab=bool(ps) or bool(re.search(r'コラボ|\bcollab\b|\bduo\b|\btrio\b',t,re.I))
     kind='music' if music else ('collab' if collab else 'solo') if confirmed_archive(v) else None
-    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type'),'duration':v.get('duration'),'confirmedArchive':confirmed_archive(v)}
+    return {'id':v['id'],'title':t,'person':n,'people':ps,'kind':kind,'status':v.get('status'),'date':v.get('start_actual') or v.get('start_scheduled') or v.get('available_at') or v.get('published_at'),'startActual':v.get('start_actual'),'startScheduled':v.get('start_scheduled'),'endActual':v.get('end_actual'),'channelId':ch,'channelImage':c.get('photo',''),'videoType':v.get('type'),'duration':v.get('duration'),'confirmedArchive':confirmed_archive(v)}
 def wiki_video_batch(body):
     names=[n for n in body.get('names',[]) if n in valid]
     if body.get('all'):names=[t['name'] for t in roster]
@@ -440,7 +440,7 @@ def video_batch(body,mode):
     if not key and mode=='videos':return wiki_video_batch(body)
     if not key:raise ValueError('設定でHolodex APIキーを入力してください')
     names=body.get('names',[]);known={t['channel']:t['name'] for t in body.get('channels',[]) if t.get('channel')}
-    params={'org':'Nijisanji','limit':50,'include':'mentions','offset':max(0,int(body.get('offset',0)))}
+    params={'org':'Nijisanji','limit':50,'include':'mentions,live_info','sort':'available_at','order':'desc','offset':max(0,int(body.get('offset',0)))}
     if mode=='live':
         arr=holo('/live',key,params);return {'videos':[normalize(v,known) for v in arr if v.get('id')],'talents':[]}
     cs=[]
@@ -450,13 +450,14 @@ def video_batch(body,mode):
                 a=holo('/channels',key,{'org':'Nijisanji','type':'vtuber','limit':50,'offset':off});cs.extend(a)
                 for c in a:
                     for n in names:
-                        if n==clean_name(c) or n in c.get('name',''):known[c['id']]=n
+                        if n==canonical_channel(c,known) or n==clean_name(c) or n in c.get('name',''):known[c['id']]=n
                 if len(a)<50 or all(n in known.values() for n in names):break
         ids=[x for x,n in known.items() if n in names]
         if not ids:raise ValueError('対象ライバーのYouTubeチャンネルを解決できません')
     else:ids=[]
-    if mode=='calendar':
-        y=int(body['year']);m=int(body['month']);start=datetime(y,m,1,4,tzinfo=timezone(timedelta(hours=9)));end=datetime(y+(m==12),m%12+1,1,4,tzinfo=start.tzinfo);params.update({'from':start.isoformat(),'to':end.isoformat(),'type':'stream'})
+    if mode in ('calendar','dex-calendar'):
+        y=int(body['year']);m=int(body['month']);start=datetime(y,m,1,4,tzinfo=timezone(timedelta(hours=9)));end=datetime(y+(m==12),m%12+1,1,4,tzinfo=start.tzinfo);params.update({'from':start.isoformat(),'to':(end-timedelta(milliseconds=1)).isoformat(),'type':'stream'})
+        if mode=='dex-calendar':params['status']='past'
     else:
         params['status']='past'
         if body.get('kind')=='music':params['topic']='Music_Cover'
@@ -471,7 +472,7 @@ def video_batch(body,mode):
         if mode=='videos' and body.get('kind')=='collab' and ch:
             q.pop('channel_id',None);q['mentioned_channel_id']=ch;other=holo('/videos',key,q);out.extend(normalize(v,known) for v in other if v.get('id'));batches.append(len(other))
     result={v['id']:v for v in out}
-    return {'videos':list(result.values()),'talents':[format_talent(c) for c in cs if clean_name(c) in names],'nextOffset':offset+50 if any(n==50 for n in batches) else 0}
+    return {'videos':list(result.values()),'talents':channel_profiles(cs,known),'nextOffset':offset+50 if any(n==50 for n in batches) else 0,'rawCount':sum(batches)}
 @app.get('/')
 def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-cache'})
 @app.get('/health')
@@ -496,7 +497,7 @@ def handle(action,b):
         if action=='artist-goods':return artist_goods(b)
         if action=='deadlines':return deadline_scan(b)
         if action=='product':return {'goods':details(b.get('url',''))}
-        if action in ['videos','live','calendar']:return video_batch(b,action)
+        if action in ['videos','live','calendar','dex-calendar']:return video_batch(b,action)
         return JSONResponse({'error':'不明な操作'},status_code=404)
     except requests.HTTPError as ex:return JSONResponse({'error':f'外部サービス HTTP {ex.response.status_code}：APIキー・公開範囲・アクセス制限を確認'},status_code=502)
     except requests.RequestException:return JSONResponse({'error':'外部サービスへ接続できませんでした'},status_code=502)
