@@ -140,7 +140,7 @@ def deadlines_from_text(raw):
         dates=list(DATE_END.finditer(section))
         if not dates:continue
         # Require a range or an explicit end marker; do not infer a deadline from a start alone.
-        d=dates[1] if len(dates)>=2 and re.search(r'[〜～~]|から',section[dates[0].end():dates[1].start()]) else dates[0] if re.search(r'まで|締切|終了',section[dates[0].end():dates[0].end()+15]) else None
+        d=dates[1] if len(dates)>=2 and re.fullmatch(r'\s*(?:[〜～~]|から)\s*',section[dates[0].end():dates[1].start()]) else dates[0] if re.search(r'まで|締切|終了',section[dates[0].end():dates[0].end()+15]) else None
         if not d:continue
         year=d[1] or dates[0][1]
         if not year:continue
@@ -195,7 +195,7 @@ def deadline_scan(body):
             cat='チケット' if '/events/' in p.path else 'ボイス' if re.search(r'ボイス|voice',title,re.I) else 'グッズ'
             for d in deadlines_from_text(raw):
                 if d['date']<datetime.now(timezone(timedelta(hours=9))).date().isoformat():continue
-                result.append({**d,'id':hashlib.sha1((u+d['date']+d['label']+d['time']).encode()).hexdigest()[:20],'title':title,'url':u,'people':people,'category':cat,'source':'公式'})
+                result.append({**d,'id':hashlib.sha1((u+d['date']+d['label']+d['time']).encode()).hexdigest()[:20],'title':title,'url':u,'people':people,'category':'チケット' if 'シリアル' in d['label'] or '抽選' in d['label'] else cat,'source':'公式'})
         except Exception:warnings.append(u+' 取得不可')
     return {'deadlines':result,'warnings':warnings}
 def details(url,fallback=None):
