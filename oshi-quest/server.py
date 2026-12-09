@@ -253,8 +253,8 @@ def details(url,fallback=None):
         key=val if val and re.search(r'\d{3,}',val) else hashlib.sha1(nm.encode()).hexdigest()[:12]
         if key in seen:continue
         seen.add(key)
-        variants.append({**base,'id':base['id']+':'+key,'name':title+' / '+nm,'price':price(s),'people':matched,'image':img(lab or el.parent) or base['image'],'status':status(s) if status(s)!='未確認' else st})
-    if len(variants)>1:base['status']='種類選択あり'
+        variants.append({**base,'id':base['id']+':'+key,'parentId':base['id'],'variantLabel':nm,'name':title+' / '+nm,'price':price(s),'people':matched,'image':img(lab or el.parent) or base['image'],'status':status(s) if status(s)!='未確認' else st})
+    if len(variants)>1:base['variantCount']=len(variants)
     return [base]+variants if len(variants)>1 else [base]
 def sale_filter(doc):
     # Discover the public storefront's actual refinement URL, not a guessed flag.
@@ -274,36 +274,54 @@ def sale_filter(doc):
                 if any(k.startswith('prefn') or 'sale' in k.lower() or 'end' in k.lower() for k in q):
                     return {k:v[0] for k,v in q.items() if k.startswith(('prefn','prefv')) or 'sale' in k.lower() or 'end' in k.lower()}
     return None
+def catalog_page(category,offset,extra=None,seen=None):
+    # Store uses pageNo as well as start/sz. Try the full category URL first.
+    extra=extra or {};seen=set(seen or [])
+    variants=[(STORE+'/'+category,{'start':offset,'sz':48,'pageNo':offset//48+1}),
+              (STORE+'/searchAjax',{'cgid':category,'start':offset,'sz':48,'pageNo':offset//48+1}),
+              (STORE+'/'+category,{'start':offset,'sz':12,'pageNo':offset//12+1}),
+              (STORE+'/searchAjax',{'cgid':category,'start':offset,'sz':12,'pageNo':offset//12+1})]
+    errors=[]
+    for url,params in variants:
+        try:
+            doc=soup(url,{**params,**extra});rows=listing(doc)
+            m=re.search(r'全\s*([\d,]+)\s*件',text(doc));total=int(m.group(1).replace(',','')) if m else None
+            sig=hashlib.sha1('|'.join(sorted(x['id'] for x in rows)).encode()).hexdigest()
+            if rows and sig not in seen:return rows,total,sig
+            if not rows and total is not None and offset>=total:return rows,total,sig
+            errors.append('同じページまたは空欄')
+        except Exception as e:errors.append(str(e))
+    raise ValueError(category+' 開始位置 '+str(offset)+'：ページ送り確認不可 / '+str(errors[-1] if errors else ''))
 def catalog_step(st):
     st=dict(st or {})
-    if st.get('version')!=4:st={'version':4,'category':0,'offset':0,'count':0,'issues':[],'totals':{},'seen':[],'saleParams':{}}
-    cat=int(st.get('category',0));offset=int(st.get('offset',0))
-    if not 0<=cat<=len(CAT) or not 0<=offset<=100000:raise ValueError('同期状態が不正です')
-    if cat>=len(CAT):
-        return {'state':st,'goods':[],'done':True,'message':f"一覧巡回終了：延べ {st['count']} 件 / 要確認 {len(st['issues'])} 件。商品詳細・種類は次の工程。"}
-    c,flag=CAT[cat];params={'cgid':c,'start':offset,'sz':48}
-    if flag:
-        if str(cat) not in st['saleParams']:
-            doc=soup(STORE+'/'+c);extra=sale_filter(doc)
-            if not extra:
-                st['issues'].append(c+' 販売終了フィルター未確認');st['category']+=1;st['offset']=0;st['seen']=[]
-                return {'state':st,'goods':[],'done':False,'message':c+' 販売終了条件を解析できません。未取得として記録'}
-            st['saleParams'][str(cat)]=extra
-        extra=st['saleParams'][str(cat)]
-        params.update({k:v for k,v in extra.items() if k.startswith(('prefn','prefv')) or 'sale' in k.lower() or 'end' in k.lower()})
-    doc=soup(STORE+'/searchAjax',params);rows=listing(doc)
-    if offset==0 and not rows and not flag:doc=soup(STORE+'/'+c);rows=listing(doc)
-    match=re.search(r'全\s*([\d,]+)\s*件',text(doc));total=int(match.group(1).replace(',','')) if match else st['totals'].get(str(cat))
-    st['totals'][str(cat)]=total
-    if not rows and (total is None or total>offset):raise ValueError(f'{c} 一覧解析不可 / 開始位置 {offset}。取得済みは保持')
-    sig=hashlib.sha1('|'.join(x['id'] for x in rows).encode()).hexdigest()
-    if rows and sig in st['seen']:raise ValueError(f'{c} 同じページが再取得されました。ページ送り未確認')
-    if rows:st['seen'].append(sig)
-    st['offset']+=len(rows);st['count']+=len(rows)
-    msg=f"{c} / {'販売終了含む' if flag else '通常一覧'}：{st['offset']} / {total if total is not None else '?'} 件"
-    if not rows or (total is not None and st['offset']>=total):
-        st['category']+=1;st['offset']=0;st['seen']=[]
-    return {'state':st,'goods':rows,'done':False,'message':msg}
+    if st.get('version')!=5:st={'version':5,'category':0,'count':0,'issues':[],'scans':{},'cursor':0}
+    scans=st['scans'];available=[i for i in range(len(CAT)) if not scans.get(str(i),{}).get('done')]
+    if not available:return {'state':st,'goods':[],'done':True,'message':'一覧巡回終了 / 未確認 '+str(len(st['issues']))+'件'}
+    cat=next((i for i in available if i>=st.get('cursor',0)),available[0]);st['cursor']=(cat+1)%len(CAT)
+    c,flag=CAT[cat];scan=scans.setdefault(str(cat),{'offset':0,'seen':[],'ids':[]})
+    offset=int(scan['offset'])
+    if not 0<=offset<=100000:raise ValueError('同期状態が不正です')
+    try:
+        if flag and 'extra' not in scan:
+            extra=sale_filter(soup(STORE+'/'+c))
+            if not extra:raise ValueError('販売終了フィルター未確認')
+            scan['extra']=extra
+        rows,total,sig=catalog_page(c,offset,scan.get('extra'),scan['seen'])
+        if total is not None:scan['total']=total
+        ids=set(scan['ids']);fresh=[g for g in rows if g['id'] not in ids]
+        if rows and not fresh:raise ValueError('新規商品なし（ページ送り未確認）')
+        scan['ids']=sorted(ids|{g['id'] for g in rows});scan['seen'].append(sig);scan['offset']+=len(rows);st['count']+=len(fresh)
+        scan.pop('error',None)
+        if not rows or (scan.get('total') is not None and scan['offset']>=scan['total']):
+            scan['done']=True
+            if scan.get('total') is not None and len(scan['ids'])<scan['total']:scan['error']='表示件数と取得件数に差あり'
+    except Exception as e:
+        rows=[];scan['error']=str(e);scan['blocked']=True;scan['done']=True
+    st['issues']=[CAT[int(k)][0]+(' 販売終了含む' if CAT[int(k)][1] else '')+'：'+x['error'] for k,x in scans.items() if x.get('error')]
+    st['category']=cat
+    done=all(scans.get(str(i),{}).get('done') for i in range(len(CAT)))
+    msg=c+' '+str(len(scan['ids']))+'/'+str(scan.get('total','?'))+' 商品ページ / '+str(len(st['issues']))+'件要確認'
+    return {'state':st,'goods':rows,'done':done,'message':msg}
 def artist_goods(body):
     name=body.get('name','');url=body.get('url','')
     if name not in valid:raise ValueError('公式一覧にないライバーです')
@@ -315,13 +333,11 @@ def artist_goods(body):
     if p.netloc!='shop.nijisanji.jp' or not re.fullmatch(r'/\d+/?',p.path):raise ValueError('ライバー別公式商品一覧を特定できません')
     category=p.path.strip('/');offset=int(body.get('offset',0))
     if not 0<=offset<=10000:raise ValueError('開始位置が不正です')
-    if offset==0:doc=soup(STORE+'/'+category)
-    else:doc=soup(STORE+'/searchAjax',{'cgid':category,'start':offset,'sz':48})
-    rows=listing(doc)
+    rows,total,sig=catalog_page(category,offset,seen=body.get('seen',[]))
     for g in rows:g['people']=list(dict.fromkeys(g['people']+[name]))
-    match=re.search(r'全\s*([\d,]+)\s*件',text(doc));total=int(match.group(1).replace(',','')) if match else body.get('total')
+    total=total if total is not None else body.get('total')
     if not rows and (total is None or offset<total):raise ValueError('ライバー別商品一覧を解析できません')
-    return {'goods':rows,'total':total,'nextOffset':offset+len(rows),'done':not rows or (total is not None and offset+len(rows)>=total)}
+    return {'goods':rows,'total':total,'nextOffset':offset+len(rows),'signature':sig,'done':not rows or (total is not None and offset+len(rows)>=total)}
 def catalog_details(body):
     rows=body.get('goods',[])
     if not isinstance(rows,list) or len(rows)>3:raise ValueError('詳細は最大3件ずつ')
@@ -515,7 +531,7 @@ def shared_catalog(b):
         if offset and b.get('revision')!=revision:return {'restart':True,'goods':[],'total':len(rows),'next':0,'updatedAt':revision}
         if not offset and b.get('revision')==revision and not b.get('force'):return {'unchanged':True,'goods':[],'total':len(rows),'next':0,'updatedAt':revision}
         state=data.get('state',{})
-        return {'goods':rows[offset:offset+size],'total':len(rows),'pending':sum(bool(g.get('detailPending')) for g in rows),'next':offset+size if offset+size<len(rows) else 0,'updatedAt':revision,'message':'公式公開一覧 '+('巡回済み' if state.get('completedAt') else '巡回中')+' / 要確認 '+str(len(state.get('issues',[]))+len(data.get('warnings',[])))+'件'}
+        return {'goods':rows[offset:offset+size],'total':len(rows),'productTotal':len({product_id(g.get('url','')).casefold() for g in rows if g.get('url')}),'pending':sum(bool(g.get('detailPending')) for g in rows if ':' not in g['id']),'next':offset+size if offset+size<len(rows) else 0,'updatedAt':revision,'message':'公式公開一覧 '+('要再確認' if state.get('issues') else '巡回済み' if state.get('completedAt') else '巡回中')+' / 要確認 '+str(len(state.get('issues',[]))+len(data.get('warnings',[])))+'件'}
 
 def voice_art_key(s):
     import unicodedata
@@ -560,9 +576,9 @@ def voice_art(b):
     return {'image':''}
 
 @app.get('/')
-def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'11.6'})
+def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'12.0'})
 @app.get('/health')
-def health():return {'status':'ok','version':'11.6','initial_roster':len(roster)}
+def health():return {'status':'ok','version':'12.0','initial_roster':len(roster)}
 @app.post('/api/{action}')
 async def api(action:str,request:Request):
     if not slots.acquire(blocking=False):return JSONResponse({'error':'サーバー混雑中。少し間を空けて再試行してください'},status_code=429)
