@@ -78,7 +78,7 @@ def listing(doc):
         name=re.split(r'[¥￥]',name)[0].strip()
         name=re.sub(r'^(?:(?:NEW|再販|在庫なし|まもなく販売|まもなく終了|販売終了)\s*)+','',name)
         if not name:continue
-        out[ident]={'id':ident,'name':name,'price':p,'image':img(node),'url':url,'source':'公式','status':status(raw),'people':[],'tags':[]}
+        out[ident]={'id':ident,'name':name,'price':p,'image':img(node) or img(a),'url':url,'source':'公式','status':status(raw),'people':[n for n in valid if n in name],'tags':[],'detailPending':True,'priceRange':bool(re.search(r'[¥￥][\d,]+\s*[〜～~]',raw))}
     return list(out.values())
 def namekey(s):
     import unicodedata
@@ -154,7 +154,7 @@ def details(url,fallback=None):
     people=[];tags=[]
     for a in root.find_all('a',href=True):
         path=urlparse(full(a['href'])).path;n=text(a)
-        if re.fullmatch(r'/\d+/?',path) and n and n not in people:people.append(n)
+        if re.fullmatch(r'/\d+/?',path) and n in valid and n not in people:people.append(n)
         if n.startswith(('＃','#')) and n[1:] not in tags:tags.append(n[1:])
     for n in valid:
         if n in title and n not in people:people.append(n)
@@ -165,7 +165,7 @@ def details(url,fallback=None):
             if 'master-catalog' in a:image=a;break
     st=status(text(root)[:8000]);st=st if st!='未確認' else (fallback or {}).get('status','未確認')
     if st=='未確認' and root.select_one('button.add-to-cart:not([disabled])'):st='販売中'
-    base={'id':product_id(url),'name':title,'price':p,'image':full(image),'url':url,'source':'公式','status':st,'people':people,'tags':tags}
+    base={'id':product_id(url),'name':title,'price':p,'image':full(image),'url':url,'source':'公式','status':st,'people':people,'tags':tags,'detailPending':False}
     variants=[];seen=set()
     for el in root.select('input[type=radio],input[type=checkbox],option'):
         ident=el.get('id','');val=el.get('data-pid') or el.get('value','')
@@ -180,36 +180,67 @@ def details(url,fallback=None):
         key=val if val and re.search(r'\d{3,}',val) else hashlib.sha1(nm.encode()).hexdigest()[:12]
         if key in seen:continue
         seen.add(key)
-        variants.append({**base,'id':base['id']+':'+key,'name':nm,'price':price(s),'people':matched,'image':img(lab or el.parent) or base['image'],'status':status(s) if status(s)!='未確認' else st})
+        variants.append({**base,'id':base['id']+':'+key,'name':title+' / '+nm,'price':price(s),'people':matched,'image':img(lab or el.parent) or base['image'],'status':status(s) if status(s)!='未確認' else st})
     if len(variants)>1:base['status']='種類選択あり'
     return [base]+variants if len(variants)>1 else [base]
+def sale_filter(doc):
+    # Discover the public storefront's actual refinement URL, not a guessed flag.
+    for el in doc.find_all(['label','a','button','span']):
+        if text(el)!='販売終了も含める':continue
+        nodes=[el,el.parent,el.parent.parent if el.parent else None]
+        if el.get('for'):nodes.append(doc.find(id=el['for']))
+        for x in list(nodes):
+            if x:nodes.extend(x.find_all(['input','a','button'],limit=10))
+        for x in nodes:
+            if not x:continue
+            for attr in ('data-href','data-url','data-refinement-url','href','value'):
+                u=x.get(attr,'')
+                if not isinstance(u,str) or '?' not in u:continue
+                p=urlparse(full(u));q=parse_qs(p.query)
+                if p.netloc!=urlparse(STORE).netloc:continue
+                if any(k.startswith('prefn') or 'sale' in k.lower() or 'end' in k.lower() for k in q):
+                    return {k:v[0] for k,v in q.items() if k.startswith(('prefn','prefv')) or 'sale' in k.lower() or 'end' in k.lower()}
+    return None
 def catalog_step(st):
     st=dict(st or {})
-    for k,v in {'category':0,'offset':0,'detailIndex':0,'queue':[],'count':0,'issues':[],'totals':{},'seen':[]}.items():st.setdefault(k,v)
-    cat=int(st['category']);idx=int(st['detailIndex']);queue=st['queue']
-    if not 0<=cat<=len(CAT) or not 0<=int(st['offset'])<=100000 or not 0<=idx<=len(queue) or len(queue)>100:raise ValueError('同期状態が不正です')
-    if idx<len(queue):
-        row=queue[idx]
-        if not official_product(row.get('url','')):raise ValueError('商品URLが不正です')
-        try:goods=details(row['url'],row);err=''
-        except Exception:goods=[row];err='商品詳細未確認: '+str(row.get('id',''));st['issues']=(st['issues']+[err])[-500:]
-        st['detailIndex']=idx+1;st['count']+=1
-        return {'state':st,'goods':goods,'done':False,'message':f"商品詳細 {st['count']}件処理"+((' / '+err) if err else '')}
+    if st.get('version')!=4:st={'version':4,'category':0,'offset':0,'count':0,'issues':[],'totals':{},'seen':[],'saleParams':{}}
+    cat=int(st.get('category',0));offset=int(st.get('offset',0))
+    if not 0<=cat<=len(CAT) or not 0<=offset<=100000:raise ValueError('同期状態が不正です')
     if cat>=len(CAT):
-        return {'state':st,'goods':[],'done':True,'message':f"巡回終了：商品詳細 {st['count']} 件・要確認 {len(st['issues'])} 件。完全性未保証。"}
-    c,flag=CAT[cat];params={'cgid':c,'start':st['offset'],'sz':12}
-    if flag:params.update({'prefn1':'endOfSale','prefv1':flag})
+        return {'state':st,'goods':[],'done':True,'message':f"一覧巡回終了：延べ {st['count']} 件 / 要確認 {len(st['issues'])} 件。商品詳細・種類は次の工程。"}
+    c,flag=CAT[cat];params={'cgid':c,'start':offset,'sz':48}
+    if flag:
+        if str(cat) not in st['saleParams']:
+            doc=soup(STORE+'/'+c);extra=sale_filter(doc)
+            if not extra:
+                st['issues'].append(c+' 販売終了フィルター未確認');st['category']+=1;st['offset']=0;st['seen']=[]
+                return {'state':st,'goods':[],'done':False,'message':c+' 販売終了条件を解析できません。未取得として記録'}
+            st['saleParams'][str(cat)]=extra
+        extra=st['saleParams'][str(cat)]
+        params.update({k:v for k,v in extra.items() if k.startswith(('prefn','prefv')) or 'sale' in k.lower() or 'end' in k.lower()})
     doc=soup(STORE+'/searchAjax',params);rows=listing(doc)
-    total=re.search(r'全\s*([\d,]+)\s*件',text(doc));total=int(total.group(1).replace(',','')) if total else None
+    if offset==0 and not rows and not flag:doc=soup(STORE+'/'+c);rows=listing(doc)
+    match=re.search(r'全\s*([\d,]+)\s*件',text(doc));total=int(match.group(1).replace(',','')) if match else st['totals'].get(str(cat))
     st['totals'][str(cat)]=total
-    if not rows and (total is None or total>st['offset']):raise ValueError(f'一覧解析ができません: {c} / {flag or "全商品"} / 開始位置 {st["offset"]}。取得済みは保持しました')
+    if not rows and (total is None or total>offset):raise ValueError(f'{c} 一覧解析不可 / 開始位置 {offset}。取得済みは保持')
     sig=hashlib.sha1('|'.join(x['id'] for x in rows).encode()).hexdigest()
-    if rows and sig in st['seen']:raise ValueError('同じ一覧ページが再取得されました。ページ送り仕様を確認してください')
+    if rows and sig in st['seen']:raise ValueError(f'{c} 同じページが再取得されました。ページ送り未確認')
     if rows:st['seen'].append(sig)
-    st['queue']=rows;st['detailIndex']=0;st['offset']+=len(rows)
+    st['offset']+=len(rows);st['count']+=len(rows)
+    msg=f"{c} / {'販売終了含む' if flag else '通常一覧'}：{st['offset']} / {total if total is not None else '?'} 件"
     if not rows or (total is not None and st['offset']>=total):
         st['category']+=1;st['offset']=0;st['seen']=[]
-    return {'state':st,'goods':rows,'done':False,'message':f"一覧 {c} / {flag or '全商品'}： {len(rows)} 件取得（公式表示総数 {total if total is not None else '不明'}）"}
+    return {'state':st,'goods':rows,'done':False,'message':msg}
+def catalog_details(body):
+    rows=body.get('goods',[])
+    if not isinstance(rows,list) or len(rows)>3:raise ValueError('詳細は最大3件ずつ')
+    result=[];failed=[]
+    for row in rows:
+        url=row.get('url','')
+        if not official_product(url):continue
+        try:result.extend(details(url,row))
+        except Exception:failed.append(row.get('id',''))
+    return {'goods':result,'failed':failed}
 def holo(path,key,params):
     if not key:raise ValueError('設定でHolodex APIキーを入力してください')
     j=req(API+path,params,{'X-APIKEY':key,'User-Agent':HEAD['User-Agent']}).json()
@@ -269,7 +300,7 @@ def video_batch(body,mode):
         if not ids:raise ValueError('対象ライバーのYouTubeチャンネルを解決できません')
     else:ids=[]
     if mode=='calendar':
-        y=int(body['year']);m=int(body['month']);start=datetime(y,m,1,tzinfo=timezone(timedelta(hours=9)));end=datetime(y+(m==12),m%12+1,1,tzinfo=start.tzinfo);params.update({'from':start.isoformat(),'to':end.isoformat(),'type':'stream'})
+        y=int(body['year']);m=int(body['month']);start=datetime(y,m,1,4,tzinfo=timezone(timedelta(hours=9)));end=datetime(y+(m==12),m%12+1,1,4,tzinfo=start.tzinfo);params.update({'from':start.isoformat(),'to':end.isoformat(),'type':'stream'})
     else:
         params['status']='past'
         if body.get('kind')=='music':params['topic']='Music_Cover'
@@ -304,6 +335,7 @@ def handle(action,b):
     try:
         if action=='talents':return artist_index()
         if action=='catalog-step':return catalog_step(b.get('state'))
+        if action=='catalog-details':return catalog_details(b)
         if action=='product':return {'goods':details(b.get('url',''))}
         if action in ['videos','live','calendar']:return video_batch(b,action)
         return JSONResponse({'error':'不明な操作'},status_code=404)
