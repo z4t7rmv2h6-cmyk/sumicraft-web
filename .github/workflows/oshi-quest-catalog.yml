@@ -1,0 +1,42 @@
+name: OSHI QUEST public catalog
+on:
+  schedule:
+    - cron: '23 1,7,13,19 * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/oshi-quest-catalog.yml'
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: oshi-quest-public-catalog
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.repository == 'z4t7rmv2h6-cmyk/sumicraft-web'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: oshi-quest
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          ref: oshi-quest-catalog
+          path: catalog
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r app/oshi-quest/requirements.txt
+      - run: python app/oshi-quest/collect_catalog.py catalog/oshi-quest/public_catalog.json
+      - working-directory: catalog
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add oshi-quest/public_catalog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Refresh public OSHI QUEST catalog"
+            git push origin HEAD:oshi-quest-catalog
+          fi
