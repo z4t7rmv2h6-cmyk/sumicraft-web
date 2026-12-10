@@ -504,6 +504,27 @@ def video_batch(body,mode):
             q.pop('channel_id',None);q['mentioned_channel_id']=ch;other=holo('/videos',key,q);out.extend(normalize(v,known) for v in other if v.get('id'));batches.append(len(other))
     result={v['id']:v for v in out}
     return {'videos':list(result.values()),'talents':channel_profiles(cs,known),'nextOffset':offset+50 if any(n==50 for n in batches) else 0,'rawCount':sum(batches)}
+def music_library(body):
+    key=body.get('key','') or os.getenv('HOLODEX_API_KEY','')
+    if not key:raise ValueError('設定でHolodex APIキーを入力してください')
+    offset=max(0,int(body.get('offset',0)))
+    if offset>20000:raise ValueError('取得範囲上限です')
+    known={t['channel']:t['name'] for t in body.get('channels',[]) if t.get('channel')}
+    params={'org':'Nijisanji','status':'past','topic':'Music_Cover','limit':50,'offset':offset,'sort':'available_at','order':'desc','include':'mentions'}
+    rows=holo('/videos',key,params)
+    out=[]
+    for v in rows:
+        if not v.get('id') or not re.fullmatch(r'[A-Za-z0-9_-]{11}',v['id']):continue
+        title=v.get('title','') or ''
+        topic=str(v.get('topic_id') or '').lower()
+        # Unlike archive gacha, short full-length songs are valid. Exclude explicit shorts and clips only.
+        if v.get('is_short') or v.get('isShort') or str(v.get('type','')).lower() in ('clip','short','shorts') or re.search(r'#\s*shorts?\b|ショート動画|ショート版|切り抜き',title,re.I):continue
+        if topic not in ('music_cover','cover') and not re.search(r'歌って(?:みた|描いてみた)|\bcover(?:ed)?\b|カバー',title,re.I):continue
+        n=normalize(v,known)
+        n['kind']='music'
+        n['views']=v.get('view_count') if isinstance(v.get('view_count'),(int,float)) else None
+        out.append(n)
+    return {'videos':out,'nextOffset':offset+50 if len(rows)==50 else None,'rawCount':len(rows)}
 # Shared, read-only public metadata. Private ownership/audio never leaves the browser.
 PUBLIC_CATALOG_URL='https://raw.githubusercontent.com/z4t7rmv2h6-cmyk/sumicraft-web/oshi-quest-catalog/oshi-quest/public_catalog.json'
 catalog_cache={}
@@ -576,7 +597,7 @@ def voice_art(b):
     return {'image':''}
 
 @app.get('/')
-def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'13.6'})
+def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'14.0'})
 @app.get('/cloud-config')
 def cloud_config():
     url=os.environ.get('OSHI_SUPABASE_URL','').rstrip('/')
@@ -584,7 +605,7 @@ def cloud_config():
     enabled=bool(re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co',url) and key.startswith('sb_publishable_'))
     return JSONResponse({'enabled':enabled,**({'url':url,'key':key} if enabled else {})},headers={'Cache-Control':'no-store'})
 @app.get('/health')
-def health():return {'status':'ok','version':'13.6','initial_roster':len(roster)}
+def health():return {'status':'ok','version':'14.0','initial_roster':len(roster)}
 @app.post('/api/{action}')
 async def api(action:str,request:Request):
     if not slots.acquire(blocking=False):return JSONResponse({'error':'サーバー混雑中。少し間を空けて再試行してください'},status_code=429)
@@ -598,6 +619,7 @@ async def api(action:str,request:Request):
     finally:slots.release()
 def handle(action,b):
     try:
+        if action=='music-library':return music_library(b)
         if action=='voice-art':return voice_art(b)
         if action=='shared-catalog':return shared_catalog(b)
         if action=='talents':return artist_index()
