@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse, Response
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 from bs4 import BeautifulSoup
 import requests,re,json,os,time,hashlib,threading
@@ -9,6 +10,10 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+app.add_middleware(GZipMiddleware,minimum_size=1024,compresslevel=4)
+@app.get('/oq-worker.js')
+def public_worker():
+    return Response("const key='oq-public-shell-v1';\nasync function refresh(){\n const response=await fetch('/',{cache:'no-store'});\n if(response.ok&&!response.redirected&&response.headers.has('X-Oshi-Quest-Version')){\n  const cache=await caches.open(key);\n  await cache.put('/',response.clone());\n  return response;\n }\n throw Error('unavailable');\n}\nself.addEventListener('install',ev=>ev.waitUntil(refresh().then(()=>self.skipWaiting())));\nself.addEventListener('activate',ev=>ev.waitUntil(self.clients.claim()));\nself.addEventListener('fetch',ev=>{\n const u=new URL(ev.request.url);\n if(ev.request.method!=='GET'||ev.request.mode!=='navigate'||u.origin!==self.location.origin||u.pathname!=='/'||u.search)return;\n const fresh=refresh().catch(()=>null);\n ev.waitUntil(fresh.then(()=>{}));\n ev.respondWith((async()=>{\n const stored=await caches.open(key).then(c=>c.match('/')).catch(()=>null);\n return await Promise.race([fresh,new Promise(r=>setTimeout(()=>r(null),450))])||stored||await fresh||fetch(ev.request);\n })());\n});",media_type='application/javascript',headers={'Cache-Control':'no-cache'})
 STORE='https://shop.nijisanji.jp'
 API='https://holodex.net/api/v2'
 HEAD={'User-Agent':'OshiQuestPersonalCatalog/1.0 (personal collection; low-frequency public pages)'}
@@ -597,7 +602,7 @@ def voice_art(b):
     return {'image':''}
 
 @app.get('/')
-def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'14.2'})
+def home():return FileResponse(ROOT/'index.html',headers={'Cache-Control':'no-store, max-age=0, must-revalidate','X-Oshi-Quest-Version':'15.2'})
 @app.get('/cloud-config')
 def cloud_config():
     url=os.environ.get('OSHI_SUPABASE_URL','').rstrip('/')
@@ -605,7 +610,7 @@ def cloud_config():
     enabled=bool(re.fullmatch(r'https://[a-z0-9-]+\.supabase\.co',url) and key.startswith('sb_publishable_'))
     return JSONResponse({'enabled':enabled,**({'url':url,'key':key} if enabled else {})},headers={'Cache-Control':'no-store'})
 @app.get('/health')
-def health():return {'status':'ok','version':'14.2','initial_roster':len(roster)}
+def health():return {'status':'ok','version':'15.2','initial_roster':len(roster)}
 @app.post('/api/{action}')
 async def api(action:str,request:Request):
     if not slots.acquire(blocking=False):return JSONResponse({'error':'サーバー混雑中。少し間を空けて再試行してください'},status_code=429)
